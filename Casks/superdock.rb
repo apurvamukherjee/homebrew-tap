@@ -19,18 +19,29 @@ cask "superdock" do
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/SuperDock.app"]
   end
 
-  # After a crash in Dock replacement mode the Dock stays hidden, and zap would trash the restore file. Dropping the
-  # never-show delay brings the Dock back on hover.
-  # ponytail: leaves autohide on; restoring the saved value needs JSON parsing, which install steps can't do.
-  uninstall_postflight_steps do
-    if_path_exists "~/Library/Application Support/SuperDock/dock-replaced.json" do
-      run "/usr/bin/defaults", args: ["delete", "com.apple.dock", "autohide-delay"], must_succeed: false
-      run "/usr/bin/killall", args: ["Dock"], must_succeed: false
-    end
-  end
-
-  # Quitting first lets SuperDock put the system Dock back if Dock replacement mode was on.
-  uninstall quit: "dev.superdock.SuperDock"
+  # Quitting first lets SuperDock put the system Dock back if Dock replacement mode was on. After a crash the Dock
+  # stays hidden and only the restore file remembers the user's settings, so the script restores them from it before
+  # zap can trash it. A script, not uninstall steps: their sandbox can't read the home folder.
+  uninstall quit:   "dev.superdock.SuperDock",
+            script: {
+              executable: "/bin/sh",
+              args:       ["-c", <<~SH],
+                f="$HOME/Library/Application Support/SuperDock/dock-replaced.json"
+                [ -f "$f" ] || exit 0
+                if v=$(/usr/bin/plutil -extract autohide raw -o - "$f" 2>/dev/null); then
+                  /usr/bin/defaults write com.apple.dock autohide -bool "$v"
+                else
+                  /usr/bin/defaults delete com.apple.dock autohide 2>/dev/null
+                fi
+                if v=$(/usr/bin/plutil -extract autohideDelay raw -o - "$f" 2>/dev/null); then
+                  /usr/bin/defaults write com.apple.dock autohide-delay -float "$v"
+                else
+                  /usr/bin/defaults delete com.apple.dock autohide-delay 2>/dev/null
+                fi
+                /usr/bin/killall Dock
+                /bin/rm -f "$f"
+              SH
+            }
 
   zap trash: [
     "~/Library/Application Support/SuperDock",
